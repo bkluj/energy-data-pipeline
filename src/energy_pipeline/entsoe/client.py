@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import httpx
+
 def build_actual_load_params(
         start: datetime,
         end: datetime,
@@ -30,11 +32,38 @@ def build_actual_load_params(
         "periodEnd":period_end
     }
 
-# start = datetime(2026, 11, 18, 10, 30)
-# end = datetime(2026, 11, 19, 10, 30, tzinfo=timezone.utc)
-#
-# print(build_actual_load_params(
-#         start = start,
-#         end = end,
-#         bidding_zone = '10YPL-AREA-----S'
-# ))
+
+def fetch_actual_load(
+        start: datetime,
+        end: datetime,
+        bidding_zone: str,
+        api_key: str
+) -> bytes:
+
+    # sprawdzanie czy api key jest dostępny
+    if not api_key:
+        raise ValueError("No ENTSOE_API_KEY api key detected")
+
+    # przygotuj parametry zapytania
+    params = build_actual_load_params(
+        start=start,
+        end=end,
+        bidding_zone=bidding_zone
+    )
+
+    # dodaj securityToken
+    params['securityToken'] = api_key  # dodaję do słownika parametr z api key
+
+    # wykonaj zapytanie HTTP GET
+    url = "https://web-api.tp.entsoe.eu/api"
+    response = httpx.get(
+        url=url,
+        params=params,
+        timeout=20
+    )
+
+    # sprawdź status HTTP
+    response.raise_for_status()
+
+    # zwróć odpowiedź jako bytes
+    return response.content
