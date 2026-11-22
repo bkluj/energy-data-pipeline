@@ -13,3 +13,6 @@ wheels/
 
 !/playground.ipynb
 !/playground.py
+
+# Raw data downloaded by scripts
+data/raw/

@@ -1,6 +1,7 @@
 import os
 from datetime import datetime, timezone
 from energy_pipeline.entsoe.client import fetch_actual_load
+from energy_pipeline.storage import build_raw_path, save_raw_xml
 from dotenv import load_dotenv
 
 from pathlib import Path
@@ -18,6 +19,7 @@ if not api_key:
 start = datetime(2026, 11, 15, tzinfo=timezone.utc)
 end = datetime(2026, 11, 16, tzinfo=timezone.utc)
 bidding_zone = '10YPL-AREA-----S'
+country = 'PL'
 
 result = fetch_actual_load(
     start=start,
@@ -29,3 +31,12 @@ result = fetch_actual_load(
 print(f"Response type: {type(result)}")
 print(f"Response size: {len(result)} bytes")
 print(result[:300].decode("utf-8", errors="replace"))
+
+raw_dir = Path(__file__).resolve().parent.parent / "data" / "raw"
+raw_path = build_raw_path(base_dir=raw_dir, country=country, day=start.date())
+
+try:
+    save_raw_xml(content=result, path=raw_path)
+    print(f"Saved raw XML to: {raw_path}")
+except FileExistsError:
+    print(f"File already exists, not overwriting: {raw_path}")
