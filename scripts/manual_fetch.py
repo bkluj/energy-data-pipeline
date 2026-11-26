@@ -1,10 +1,16 @@
 import os
+import sys
 from datetime import datetime, timezone
-from energy_pipeline.entsoe.client import fetch_actual_load
-from energy_pipeline.storage import build_raw_path, save_raw_xml
+from pathlib import Path
+
 from dotenv import load_dotenv
 
-from pathlib import Path
+from energy_pipeline.entsoe.client import fetch_actual_load
+from energy_pipeline.entsoe.validation import (
+    EntsoeResponseError,
+    validate_actual_load_response,
+)
+from energy_pipeline.storage import build_raw_path, save_raw_xml
 
 # path to .env
 env_path = Path(__file__).resolve().parent.parent / ".env"
@@ -31,6 +37,12 @@ result = fetch_actual_load(
 print(f"Response type: {type(result)}")
 print(f"Response size: {len(result)} bytes")
 print(result[:300].decode("utf-8", errors="replace"))
+
+try:
+    validate_actual_load_response(result)
+except EntsoeResponseError as err:
+    print(f"Invalid ENTSO-E response, not saving: {err}")
+    sys.exit(1)
 
 raw_dir = Path(__file__).resolve().parent.parent / "data" / "raw"
 raw_path = build_raw_path(base_dir=raw_dir, country=country, day=start.date())
