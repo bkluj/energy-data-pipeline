@@ -33,15 +33,15 @@ def parse_actual_load(content: bytes) -> list[LoadRecord]:
     Raises EntsoeResponseError if the document or any measurement is invalid.
     """
     validate_actual_load_response(content)
-    root = ET.fromstring(content)
+    root = ET.fromstring(content)           # z xml w stringu robi strukture obiektu ElementTree
 
-    time_series_list = root.findall("{*}TimeSeries")
+    time_series_list = root.findall("{*}TimeSeries") # zwraca listę wszystkich dzieci TimeSeries z obiektu,
     if not time_series_list:
         raise EntsoeResponseError("Document contains no TimeSeries")
 
     records: list[LoadRecord] = []
     for time_series in time_series_list:
-        curve_type = time_series.findtext("{*}curveType", default=SUPPORTED_CURVE_TYPE)
+        curve_type = time_series.findtext("{*}curveType", default=SUPPORTED_CURVE_TYPE) # findtext znajduje pierwszy pasujący element i zwraca jego tekst
         if curve_type != SUPPORTED_CURVE_TYPE:
             raise EntsoeResponseError(f"Unsupported curveType: {curve_type}")
 

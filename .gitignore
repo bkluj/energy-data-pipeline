@@ -16,3 +16,6 @@ wheels/
 
 # Raw data downloaded by scripts
 data/raw/
+
+# Processed datasets written by scripts
+data/processed/

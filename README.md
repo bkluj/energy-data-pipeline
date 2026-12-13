@@ -16,6 +16,7 @@ The pipeline currently:
 4. Parses the XML time series into typed records with UTC interval boundaries.
 5. Runs data quality checks on the records.
 6. Converts the records into a Pandas DataFrame.
+7. Optionally saves the DataFrame as a Parquet file, separate from the raw data.
 
 This is a learning and portfolio project focused on Data Engineering fundamentals: API ingestion, raw data storage, parsing, validation and testing. It is developed in small iterations; cloud and orchestration components are planned but not yet implemented (see [Roadmap](#10-roadmap)).
 
@@ -30,22 +31,24 @@ flowchart LR
     PARSE --> DQ[validate_load_records]
     DQ --> DF[records_to_dataframe]
     DF --> OUT[Pandas DataFrame]
+    OUT -->|optional --output| PQ[(Local Parquet<br/>data/processed/...)]
 
     subgraph Planned
         direction LR
-        PQ[Parquet files] --> GCS[(Google Cloud Storage)] --> BQ[(BigQuery)] --> DBT[dbt models]
+        GCS[(Google Cloud Storage)] --> BQ[(BigQuery)] --> DBT[dbt models]
     end
 
-    OUT -.-> PQ
+    PQ -.-> GCS
 ```
 
 | Stage | Status | Entry point |
 |---|---|---|
 | Fetch, validate and save raw XML | Implemented | `scripts/manual_fetch.py` |
 | Parse, quality-check and convert a saved file | Implemented | `scripts/inspect_raw_xml.py` |
-| Parquet export, GCS, BigQuery, dbt, Airflow | Planned | - |
+| Export processed data to local Parquet | Implemented | `scripts/inspect_raw_xml.py --output` |
+| GCS, BigQuery, dbt, Airflow | Planned | - |
 
-The two stages are run separately: one script downloads data, the other processes a file that is already on disk.
+The two stages are run separately: one script downloads data, the other processes a file that is already on disk. Raw XML (`data/raw/`) is never modified; processed Parquet files are written to a separate location (by convention `data/processed/`).
 
 ## 3. Technology Stack
 
@@ -57,6 +60,7 @@ The two stages are run separately: one script downloads data, the other processe
 | python-dotenv | Loads the API key from a local `.env` file |
 | xml.etree.ElementTree (standard library) | XML parsing |
 | Pandas | Tabular representation of parsed records |
+| PyArrow | Parquet engine used by Pandas to write and read Parquet files |
 | pytest | Unit testing |
 | Ruff | Linting and formatting |
 
@@ -66,7 +70,7 @@ The two stages are run separately: one script downloads data, the other processe
 energy-data-pipeline/
 ├── scripts/
 │   ├── manual_fetch.py          # Download one day of data and save the raw XML
-│   └── inspect_raw_xml.py       # Process a saved XML file and print a summary
+│   └── inspect_raw_xml.py       # Process a saved XML file, print a summary, optionally save Parquet
 ├── src/energy_pipeline/
 │   ├── entsoe/
 │   │   ├── client.py            # Request parameters and HTTP call to the API
@@ -74,10 +78,11 @@ energy-data-pipeline/
 │   │   └── parser.py            # XML -> LoadRecord parsing
 │   ├── quality/
 │   │   └── checks.py            # Data quality checks on parsed records
-│   ├── storage.py               # Raw file paths and write-once saving
+│   ├── storage.py               # Raw file paths, write-once XML and Parquet saving
 │   └── processing.py            # Records -> DataFrame, local processing flow
 ├── tests/unit/                  # pytest unit tests, one file per module
 ├── data/raw/                    # Downloaded XML files (git-ignored)
+├── data/processed/              # Parquet files produced by processing (git-ignored)
 ├── pyproject.toml
 └── uv.lock
 ```
@@ -88,7 +93,7 @@ energy-data-pipeline/
 | `entsoe/validation.py` | Distinguishes data documents from acknowledgement (error) documents. Defines `EntsoeResponseError`. |
 | `entsoe/parser.py` | Converts a `GL_MarketDocument` into a list of `LoadRecord` objects (`interval_start_utc`, `interval_end_utc`, `load_mw`). |
 | `quality/checks.py` | Validates parsed records. Defines `DataQualityError`. |
-| `storage.py` | Builds raw file paths and saves raw XML without overwriting. |
+| `storage.py` | Builds raw file paths and saves raw XML and processed Parquet files without overwriting. |
 | `processing.py` | Converts records to a DataFrame and chains parsing, checks and conversion for a saved file. |
 
 ## 5. Key Functions
@@ -104,6 +109,7 @@ energy-data-pipeline/
 | `validate_load_records()` | `quality/checks.py` | Checks records for emptiness, invalid values, invalid intervals and duplicates. | `list[LoadRecord]` | `None`; raises `DataQualityError` | Data quality |
 | `records_to_dataframe()` | `processing.py` | Converts records to a DataFrame, keeping input order. | `list[LoadRecord]` | `pd.DataFrame` with `interval_start_utc`, `interval_end_utc` (UTC), `load_mw` (`float64`) | Transformation |
 | `process_raw_xml()` | `processing.py` | Reads a saved file and runs parsing, quality checks and conversion. | `path` (`Path`) | `pd.DataFrame` | Local processing entry point |
+| `save_parquet()` | `storage.py` | Writes a DataFrame to Parquet (PyArrow, no index); creates parent directories; never overwrites; removes its own partially written file if the write fails. | `df` (`pd.DataFrame`), `path` (`Path`) | Saved `Path`; raises `FileExistsError` | Processed storage |
 
 ## 6. Installation and Setup
 
@@ -174,6 +180,53 @@ from energy_pipeline.processing import process_raw_xml
 df = process_raw_xml(Path("data/raw/entsoe/actual_load/PL/2026-11-15.xml"))
 ```
 
+### Export processed data to Parquet
+
+Add `--output` to save the validated DataFrame as a Parquet file after the summary is printed:
+
+```bash
+uv run python scripts/inspect_raw_xml.py \
+    data/raw/entsoe/actual_load/PL/2026-11-15.xml \
+    --output data/processed/entsoe/actual_load/PL/2026-11-15.parquet
+```
+
+Missing parent directories are created. The output is only written if parsing and all quality checks pass. If the output file already exists, the script prints `Output file already exists, not overwriting: ...` and exits with code 1; delete the file first to regenerate it. Without `--output`, the script only prints the summary.
+
+The Parquet file contains three columns and no index:
+
+| Column | Parquet type | Pandas type after reading |
+|---|---|---|
+| `interval_start_utc` | `TIMESTAMP(MICROS, isAdjustedToUTC=true)` | `datetime64[us, UTC]` |
+| `interval_end_utc` | `TIMESTAMP(MICROS, isAdjustedToUTC=true)` | `datetime64[us, UTC]` |
+| `load_mw` | `DOUBLE` | `float64` |
+
+The schema is stored in the file, so timestamps are read back as timezone-aware UTC values and load values as floats without any parsing options.
+
+The same can be done from Python:
+
+```python
+from pathlib import Path
+from energy_pipeline.processing import process_raw_xml
+from energy_pipeline.storage import save_parquet
+
+df = process_raw_xml(Path("data/raw/entsoe/actual_load/PL/2026-11-15.xml"))
+save_parquet(df, Path("data/processed/entsoe/actual_load/PL/2026-11-15.parquet"))
+```
+
+### Read a Parquet file
+
+Parquet files are read with Pandas directly:
+
+```python
+import pandas as pd
+
+df = pd.read_parquet("data/processed/entsoe/actual_load/PL/2026-11-15.parquet")
+df.dtypes
+# interval_start_utc    datetime64[us, UTC]
+# interval_end_utc      datetime64[us, UTC]
+# load_mw                           float64
+```
+
 ### Run unit tests
 
 ```bash
@@ -213,7 +266,7 @@ uv run ruff check .      # lint
 uv run ruff format .     # format
 ```
 
-There are 37 unit tests in `tests/unit/`, covering request parameter building, response validation, raw storage, parsing, data quality checks, DataFrame conversion and the local processing flow. The HTTP call in `fetch_actual_load()` is not covered by unit tests. Ruff runs with its default configuration.
+There are 41 unit tests in `tests/unit/`, covering request parameter building, response validation, raw storage, Parquet export and round trip, parsing, data quality checks, DataFrame conversion and the local processing flow. Command-line scripts are not covered by unit tests. The HTTP call in `fetch_actual_load()` is not covered by unit tests. Ruff runs with its default configuration.
 
 ## 10. Roadmap
 
@@ -223,7 +276,7 @@ There are 37 unit tests in `tests/unit/`, covering request parameter building, r
 - [x] XML time-series parser with UTC intervals
 - [x] Data quality checks
 - [x] Pandas DataFrame conversion and local processing script
-- [ ] Parquet export
+- [x] Local Parquet export
 - [ ] Idempotent processing and historical backfill
 - [ ] Docker and CI/CD
 - [ ] Apache Airflow orchestration
@@ -237,5 +290,8 @@ There are 37 unit tests in `tests/unit/`, covering request parameter building, r
 - **Limited `curveType` support.** Only `A01` (one point per interval) is supported. `A03` (points omitted when the value does not change) is rejected rather than expanded.
 - **No automatic gap filling.** Missing intervals are not detected or filled; the data is processed as delivered.
 - **Fixed fetch parameters.** `manual_fetch.py` has the date range and bidding zone set in the code; there is no command-line interface for them yet.
-- **Single file at a time.** There is no batch processing, scheduling, retry logic or persistent output format yet. The DataFrame is only printed by the inspection script.
+- **Single file at a time.** There is no batch processing, scheduling or retry logic. One XML file produces one Parquet file; there are no partitioned or combined datasets.
+- **Manual output path.** The Parquet path is passed explicitly with `--output`; it is not derived from the raw file path.
+- **Write-once Parquet.** Existing Parquet files are never overwritten. Reprocessing a file requires deleting its Parquet output manually.
+- **Local storage only.** Parquet files are written to the local disk; they are not uploaded to cloud storage.
 - **Not yet implemented:** all items marked as planned in the roadmap.
